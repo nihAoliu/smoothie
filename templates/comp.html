@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Smoothie starter</title>
+<!--
+  Smoothie starter comp. Copy this file and the lib/ folder into your film folder, then fix the
+  two <script src> paths (here they point at the skill's own lib/).
+  Preview:  open comp.html?live=1&hud=1     Pin a frame:  comp.html?t=1.8
+  Contract: references/contract.md
+-->
+<style>
+  :root { --ground: #eef1f4; --ink: #17202a; --accent: #e4572e; }
+  body { background: var(--ground); }
+  #stage { background: var(--ground); font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  #world { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+  .abs { position: absolute; left: 0; top: 0; will-change: transform; }
+  #card { background: #fff; box-shadow: 0 18px 40px rgba(23,32,42,.12); overflow: hidden; }
+  #title { font-size: 76px; font-weight: 700; letter-spacing: -1px; white-space: nowrap; }
+  #title span { display: inline-block; }
+  #ring { position: absolute; border-radius: 50%; border: 3px solid var(--accent); }
+  #end { background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 64px; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="world">
+    <div id="card" class="abs"></div>
+    <div id="title" class="abs"><span>Make</span> <span>it</span> <span>move</span></div>
+    <div id="ring"></div>
+  </div>
+  <div id="end" class="abs" style="width:1920px;height:1080px">Your product</div>
+</div>
+<script src="../lib/kin.js"></script>
+<script src="../lib/stage.js"></script>
+<script>
+(function () {
+  var K = Kin, W = 1920, H = 1080, VIEW = { w: W, h: H };
+  var $ = function (id) { return document.getElementById(id); };
+  var card = $('card'), title = $('title'), words = title.querySelectorAll('span'), ring = $('ring'), end = $('end'), world = $('world');
+
+  // beat sheet (s): 0 dot appears | 0.4 dot grows into a card | 1.1 words rise | 1.9 hold | 2.8 press + circle opens into end card
+  var DOT = { x: 950, y: 530, w: 20, h: 20, r: 10 };
+  var CARD = { x: 560, y: 340, w: 800, h: 400, r: 28 };
+  var CAM = [
+    { t: 0, x: 960, y: 540, zoom: 1.25 },
+    { t: 1.2, x: 960, y: 540, zoom: 1.0, ease: 'expoOut' },
+    { t: 2.7, x: 960, y: 540, zoom: 1.04, ease: 'sineInOut' },
+  ];
+
+  function cardRect(t) {
+    var b = K.boxMorph(t, 0.4, 0.7, DOT, CARD, { ease: 'expoOut' });
+    var pop = K.bounceIn(t, 0, { freq: 3 });
+    if (t < 0.4) { var s = pop.scale; b = { x: DOT.x + DOT.w * (1 - s) / 2, y: DOT.y + DOT.h * (1 - s) / 2, w: DOT.w * s, h: DOT.h * s, r: 10 * s }; }
+    var p = K.press(t, 2.8);
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    return { x: cx - b.w * p.scale / 2, y: cy - b.h * p.scale / 2, w: b.w * p.scale, h: b.h * p.scale, r: b.r };
+  }
+
+  function draw(t) {
+    var cam = K.camAdd(K.camAt(CAM, t), K.slowPush(t, { amp: 3 }), K.shake(t, 2.8, { amp: 5 }));
+    world.style.transform = K.camCSS(cam, VIEW);
+    var c = cardRect(t);
+    card.style.width = c.w + 'px'; card.style.height = c.h + 'px'; card.style.borderRadius = c.r + 'px';
+    card.style.transform = 'translate(' + c.x + 'px,' + c.y + 'px)';
+    card.style.background = t < 0.4 ? 'var(--accent)' : '#fff';
+    title.style.transform = 'translate(' + (CARD.x + 90) + 'px,' + (CARD.y + 150) + 'px)';
+    for (var i = 0; i < words.length; i++) {
+      var w = K.riseWord(t, 1.1, i, { stagger: 0.09 });
+      words[i].style.transform = 'translateY(' + w.y + 'px)';
+      words[i].style.opacity = w.opacity;
+      words[i].style.filter = w.blur > 0.2 ? 'blur(' + w.blur.toFixed(2) + 'px)' : 'none';
+    }
+    var im = K.impact(t, 2.8, { reach: 260, r0: 200 });
+    ring.style.width = ring.style.height = 2 * im.ringR + 'px';
+    ring.style.transform = 'translate(' + (960 - im.ringR) + 'px,' + (540 - im.ringR) + 'px)';
+    ring.style.opacity = im.ringOpacity;
+    var rev = K.circleReveal(t, 2.95, 0.6, 960, 540, W, H);
+    end.style.clipPath = rev.r > 0 ? rev.clipPath : 'circle(0px at 960px 540px)';
+  }
+
+  Kin.mount({
+    duration: 4.2, fps: 30, width: W, height: H,
+    draw: draw,
+    keep: [{ id: 'card', from: 0.5, to: 2.9 }],
+    read: [{ id: 'title', from: 1.6, to: 2.9 }, { id: 'end', from: 3.4, to: 4.2 }],
+    boxes: function (t) {
+      var cam = K.camAt(CAM, t);
+      return { card: K.camProject(cam, cardRect(t), VIEW) };
+    },
+    cues: [
+      { t: 0.0, kind: 'pop', pan: 0, vel: 0.6 },
+      { t: 0.4, kind: 'swell', pan: 0, vel: 0.5 },
+      { t: 2.8, kind: 'press', pan: 0, vel: 1.0 },
+    ],
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+__pycache__/
+.DS_Store
+examples/demo/out/
+examples/demo/sounds/
+.*.frames/

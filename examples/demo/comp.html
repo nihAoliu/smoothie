@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lull — Smoothie demo</title>
+<!--
+  Demo concept "one line finds the quiet": a single hairline becomes a search field, the query
+  turns up three slots, the camera dives into one slot which opens into the week, the quiet hours
+  light up one after another, then they converge into the logo and the ring seals it.
+  Carries: line -> field (box morph) | field -> results (camera pulls back, field stays) |
+  result card -> week grid (dive + morph) | quiet blocks -> logo (converge + ring seal).
+  Preview: comp.html?live=1&hud=1
+-->
+<style>
+  :root { --paper: #f2eee6; --ink: #1f1d1a; --mute: #8a8378; --teal: #2c7a6b; --quiet: #3f9c88; --busy: #ddd6c9; --card: #fffdf8; }
+  body { background: var(--paper); }
+  #stage { background: var(--paper); color: var(--ink); font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif; }
+  #rig, #world, #screen { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+  .abs { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  #line { background: var(--ink); }
+  #search { border: 3px solid var(--ink); background: var(--card); box-sizing: border-box; }
+  #lens { width: 26px; height: 26px; border: 3.5px solid var(--ink); border-radius: 50%; box-sizing: border-box; }
+  #lens::after { content: ""; position: absolute; width: 12px; height: 3.5px; background: var(--ink); left: 20px; top: 24px; transform: rotate(45deg); transform-origin: 0 50%; border-radius: 2px; }
+  #qtext { font-size: 40px; font-weight: 500; white-space: nowrap; line-height: 1; letter-spacing: -0.3px; }
+  #caret { width: 3px; height: 46px; background: var(--teal); }
+  .card { width: 800px; height: 110px; border-radius: 22px; background: var(--card); box-shadow: 0 1px 0 rgba(31,29,26,.08), 0 10px 30px rgba(31,29,26,.07); box-sizing: border-box; }
+  .card b, #herocard b { position: absolute; left: 40px; top: 34px; font-size: 38px; font-weight: 650; letter-spacing: -0.4px; white-space: nowrap; }
+  .card i, #herocard i { position: absolute; right: 40px; top: 39px; font-size: 29px; font-style: normal; color: var(--mute); white-space: nowrap; }
+  #select { border: 3px solid var(--teal); box-sizing: border-box; }
+  #ring0 { border: 2px solid var(--teal); border-radius: 50%; box-sizing: border-box; }
+  #hero { background: var(--card); box-shadow: 0 20px 60px rgba(31,29,26,.12); overflow: hidden; }
+  #herocard { width: 800px; height: 110px; }
+  #grid { width: 1520px; height: 800px; }
+  #glabel { position: absolute; left: 64px; top: 48px; font-size: 56px; font-weight: 700; letter-spacing: -1px; white-space: nowrap; }
+  #glabel em { font-style: normal; color: var(--teal); }
+  .day { position: absolute; top: 158px; font-size: 28px; color: var(--mute); font-weight: 600; }
+  .hour { position: absolute; left: 64px; font-size: 22px; color: var(--mute); font-variant-numeric: tabular-nums; }
+  .rule { position: absolute; left: 140px; width: 1330px; height: 1px; background: #ebe5da; }
+  .busy { position: absolute; background: var(--busy); border-radius: 10px; }
+  .quiet { background: var(--quiet); border-radius: 12px; }
+  #seal { overflow: visible; }
+  #word { font-size: 150px; font-weight: 750; letter-spacing: -4px; white-space: nowrap; line-height: 1; }
+  #word span { display: inline-block; transform-origin: 50% 100%; }
+  #tag { font-size: 46px; font-weight: 500; color: var(--mute); white-space: nowrap; }
+  #tag span { display: inline-block; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="rig">
+    <div id="world">
+      <div id="ring0" class="abs"></div>
+      <div id="search" class="abs"></div>
+      <div id="line" class="abs"></div>
+      <div id="lens" class="abs"></div>
+      <div id="qtext" class="abs"></div>
+      <div id="qmeasure" class="abs" aria-hidden="true" style="visibility:hidden;font-size:40px;font-weight:500;white-space:nowrap;letter-spacing:-0.3px">quiet hours this week</div>
+      <div id="caret" class="abs"></div>
+      <div class="card abs" id="c0"><b></b><i></i></div>
+      <div class="card abs" id="c1"><b></b><i></i></div>
+      <div class="card abs" id="c2"><b></b><i></i></div>
+      <div id="select" class="abs"></div>
+    </div>
+    <div id="screen">
+      <div id="hero" class="abs">
+        <div id="herocard" class="abs"><b></b><i></i></div>
+        <div id="grid" class="abs"><div id="glabel"><em>11</em> quiet hours</div></div>
+      </div>
+      <div id="blocks"></div>
+      <svg id="seal" class="abs" width="1920" height="1080" viewBox="0 0 1920 1080">
+        <circle id="sealc" cx="960" cy="400" r="100" fill="none" stroke="#2c7a6b" stroke-width="8" stroke-linecap="round" transform="rotate(-90 960 400)"></circle>
+      </svg>
+      <div id="word" class="abs"><span>L</span><span>u</span><span>l</span><span>l</span></div>
+      <div id="tag" class="abs"><span>Find</span> <span>your</span> <span>quiet.</span></div>
+    </div>
+  </div>
+</div>
+<script src="../../lib/kin.js"></script>
+<script src="../../lib/stage.js"></script>
+<script>
+(function () {
+  'use strict';
+  var K = Kin, W = 1920, H = 1080, VIEW = { w: W, h: H }, DUR = 9.2;
+  var $ = function (id) { return document.getElementById(id); };
+  function place(el, x, y, s) { el.style.transform = 'translate(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px)' + (s != null && s !== 1 ? ' scale(' + s.toFixed(4) + ')' : ''); }
+  function size(el, w, h, r) { el.style.width = w.toFixed(2) + 'px'; el.style.height = h.toFixed(2) + 'px'; if (r != null) el.style.borderRadius = r.toFixed(2) + 'px'; }
+  function rectEl(el, b) { place(el, b.x, b.y); size(el, b.w, b.h, b.r); }
+
+  /* ---------------- strings and data (one table) ---------------- */
+  var QUERY = 'quiet hours this week';
+  var RESULTS = [['Mon 4–5 pm', '1 quiet hour'], ['Tue 1–5 pm', '4 quiet hours, no meetings'], ['Fri 2–5 pm', '3 quiet hours']];
+  var DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+  var BUSY = [[[9, 12], [13, 15]], [[9, 11], [11.5, 12.5]], [[10.5, 13], [14, 16]], [[11.5, 13], [14, 17.5]], [[9, 11], [12, 13.5]]];
+  var QUIET = [[0, 16, 17], [1, 13, 17], [2, 9, 10], [3, 9, 11], [4, 14, 17]]; // day, from, to (= 11 h)
+
+  /* ---------------- beat sheet (seconds) ----------------
+     0.00 line draws (hook)          1.15 typing                  2.75 Enter: press + ring
+     2.95 results rise; camera pulls back                         3.35 selection lands on Tue, holds (rest)
+     4.20 dive into Tue card -> week grid                         5.05 quiet hours light up, one per day
+     5.30 read "11 quiet hours"      6.55 quiet blocks converge, grid folds into a dot
+     7.05 ring seals the logo        7.30 wordmark drops          7.65 tagline, hold to end            */
+  var T = { line: 0, morph: 0.5, type: 1.15, enter: 2.75, rise: 2.95, sel: 3.35, dive: 4.2, diveEnd: 5.0,
+            quiet: 5.05, converge: 6.55, fold: 6.67, seal: 7.12, word: 7.35, tag: 7.7 };
+  var CPS = 15;
+
+  /* ---------------- geometry (world px) ---------------- */
+  var LINE_Y = 420;
+  var SEARCH = { x: 560, y: 372, w: 800, h: 96, r: 48 };
+  var CARDS = [0, 1, 2].map(function (i) { return { x: 560, y: 522 + i * 130, w: 800, h: 110, r: 22 }; });
+  var GRID = { x: 200, y: 140, w: 1520, h: 800, r: 30 };
+  var LOGO = { x: 960 - 56, y: 400 - 56, w: 112, h: 112, r: 56 };
+  var COL0 = 160, COLW = 262, ROW0 = 214, HOURH = 62; // grid-local layout
+
+  function gridBlock(day, a, b) { return { x: COL0 + day * COLW + 8, y: ROW0 + (a - 9) * HOURH + 3, w: COLW - 24, h: (b - a) * HOURH - 6 }; }
+
+  /* ---------------- build static DOM ---------------- */
+  var cardEls = [$('c0'), $('c1'), $('c2')];
+  RESULTS.forEach(function (r, i) { cardEls[i].querySelector('b').textContent = r[0]; cardEls[i].querySelector('i').textContent = r[1]; });
+  $('herocard').querySelector('b').textContent = RESULTS[1][0];
+  $('herocard').querySelector('i').textContent = RESULTS[1][1];
+  var grid = $('grid');
+  for (var hh = 9; hh <= 18; hh++) {
+    var lab = document.createElement('div'); lab.className = 'hour'; lab.textContent = (hh > 12 ? hh - 12 : hh) + (hh >= 12 ? 'p' : 'a');
+    lab.style.top = (ROW0 + (hh - 9) * HOURH - 12) + 'px'; grid.appendChild(lab);
+    var rule = document.createElement('div'); rule.className = 'rule'; rule.style.top = (ROW0 + (hh - 9) * HOURH) + 'px'; grid.appendChild(rule);
+  }
+  DAYS.forEach(function (d, i) { var e = document.createElement('div'); e.className = 'day'; e.textContent = d; e.style.left = (COL0 + i * COLW + 10) + 'px'; grid.appendChild(e); });
+  BUSY.forEach(function (list, day) { list.forEach(function (s) { var e = document.createElement('div'); e.className = 'busy'; var b = gridBlock(day, s[0], s[1]); place(e, b.x, b.y); size(e, b.w, b.h); grid.appendChild(e); }); });
+  var quietEls = QUIET.map(function () { var e = document.createElement('div'); e.className = 'quiet abs'; $('blocks').appendChild(e); return e; });
+  var letters = $('word').querySelectorAll('span'), tagWords = $('tag').querySelectorAll('span');
+
+  /* ---------------- camera ---------------- */
+  var CAM = [
+    { t: 0.0, x: 960, y: LINE_Y, zoom: 1.45 },
+    { t: 1.1, x: 960, y: 425, zoom: 1.18, ease: 'expoOut' },
+    { t: 2.75, x: 960, y: 432, zoom: 1.24, ease: 'sineInOut' },
+    { t: 3.45, x: 960, y: 600, zoom: 1.0, ease: 'expoOut' },
+    { t: 4.2, x: 960, y: 602, zoom: 1.0, ease: 'sineInOut' },
+    { t: 4.95, x: 960, y: CARDS[1].y + 55, zoom: 1.8, ease: 'cubicIn' },
+  ];
+  function caretX(t) {
+    var n = K.typewriter(t, T.type, QUERY, { cps: CPS }).count;
+    return 650 + $('qmeasure').offsetWidth * n / QUERY.length; // measured each call: no cached state
+  }
+  function camera(t) {
+    var c = K.camAt(CAM, t);
+    // during typing the camera trails the caret a little (lag 0.25 s), then lets go
+    var follow = (K.follow(caretX, t, 0.25) - 960) * 0.12 * K.window01(t, 1.2, 2.9, 0.4);
+    return K.camAdd(c, { x: follow }, K.slowPush(t, { amp: 3.5, period: 6, seed: 4 }));
+  }
+  function rigShake(t) {
+    var a = K.shake(t, T.enter, { amp: 5, dur: 0.35, seed: 3 }), b = K.shake(t, T.seal, { amp: 7, dur: 0.4, seed: 9 });
+    return { x: a.x + b.x, y: a.y + b.y, rot: a.rot + b.rot };
+  }
+
+  /* ---------------- state as pure functions of t ---------------- */
+  function searchRect(t) {
+    if (t < T.morph) {
+      var k = K.tween(t, T.line, 0.5, 'expoOut');
+      var w = 720 * k;
+      return { x: 960 - w / 2, y: LINE_Y - 1.5, w: Math.max(w, 0.01), h: 3, r: 1.5, line: true };
+    }
+    var b = K.boxMorph(t, T.morph, 0.6, { x: 600, y: LINE_Y - 1.5, w: 720, h: 3, r: 1.5 }, SEARCH, { ease: 'expoOut' });
+    var p = K.press(t, T.enter, { depth: 0.035 });
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    return { x: cx - b.w * p.scale / 2, y: cy - b.h * p.scale / 2, w: b.w * p.scale, h: b.h * p.scale, r: b.r, k: b.k };
+  }
+  function cardState(t, i) {
+    var w = K.riseWord(t, T.rise, i, { stagger: 0.1, dur: 0.6, dist: 60, blur: 0 });
+    return { y: w.y, o: w.opacity };
+  }
+  function selRect(t) {
+    var a = K.boxMorph(t, T.sel, 0.32, CARDS[0], CARDS[1], { ease: 'expoOut' });
+    return a;
+  }
+  function heroRect(t) {
+    if (t < T.dive) return null;
+    if (t < T.converge) {
+      var proj = K.camProject(camera(t), CARDS[1], VIEW);
+      var k = K.tween(t, T.dive, T.diveEnd - T.dive + 0.05, 'cubicInOut');
+      var r = K.lerpRect(proj, GRID, k);
+      r.r = K.lerp(22 * camera(t).zoom, GRID.r, k);
+      r.k = k;
+      return r;
+    }
+    // the grid folds into the logo dot a beat after the quiet blocks start flying
+    var m = K.boxMorph(t, T.fold, T.seal - T.fold, GRID, LOGO, { ease: 'expoInOut' });
+    m.k = 1; m.fold = K.span(t, T.fold, T.seal);
+    return m;
+  }
+  function quietRects(t) {
+    var g = GRID;
+    var pts = QUIET.map(function (q) { var b = gridBlock(q[0], q[1], q[2]); return { x: g.x + b.x + b.w / 2, y: g.y + b.y + b.h / 2, w: b.w, h: b.h }; });
+    var gat = K.converge(t, T.converge, 0.49, pts, { x: 960, y: 400 }, { stagger: 0.02, endScale: 0.12, ease: 'cubicInOut' });
+    return pts.map(function (p, i) {
+      var pop = K.bounceIn(t, T.quiet + i * 0.11, { freq: 3.4, damp: 0.5 });
+      var s = pop.scale * gat[i].scale;
+      return { x: gat[i].x - p.w * s / 2, y: gat[i].y - p.h * s / 2, w: p.w * s, h: p.h * s, o: Math.min(pop.opacity, gat[i].opacity), vis: t >= T.quiet + i * 0.11 };
+    });
+  }
+
+  /* ---------------- draw ---------------- */
+  var world = $('world'), rig = $('rig'), line = $('line'), search = $('search'), lens = $('lens'), qtext = $('qtext'), caret = $('caret');
+  var sel = $('select'), ring0 = $('ring0'), hero = $('hero'), herocard = $('herocard'), seal = $('sealc');
+  function draw(t) {
+    var sh = rigShake(t);
+    rig.style.transform = 'translate(' + sh.x.toFixed(2) + 'px,' + sh.y.toFixed(2) + 'px) rotate(' + sh.rot.toFixed(3) + 'deg)';
+    var cam = camera(t);
+    world.style.transform = K.camCSS(cam, VIEW);
+    world.style.opacity = 1 - K.span(t, 4.38, 4.62);
+    world.style.visibility = t > 4.62 ? 'hidden' : 'visible';
+
+    // line -> search field
+    var s = searchRect(t);
+    if (s.line) { line.style.display = 'block'; search.style.display = 'none'; rectEl(line, s); }
+    else {
+      line.style.display = 'none'; search.style.display = 'block'; rectEl(search, s);
+      search.style.borderWidth = K.lerp(1.5, 3, K.clamp(s.k * 3, 0, 1)) + 'px';
+    }
+    var inner = K.span(t, 0.85, 1.1);
+    lens.style.opacity = inner; place(lens, 606, 406, 0.6 + 0.4 * K.ease.backOut(inner));
+    var ty = K.typewriter(t, T.type, QUERY, { cps: CPS, blink: 1.2 });
+    qtext.textContent = ty.text;
+    place(qtext, 650, 400);
+    caret.style.opacity = (t > 1.0 && ty.caretOn && t < T.enter) ? 1 : 0;
+    place(caret, 650 + qtext.offsetWidth + 4, 397);
+
+    // Enter: ring off the field
+    var im = K.impact(t, T.enter, { reach: 140, r0: 60, dur: 0.7, opacity: 0.5 });
+    var rr = 400 + im.ringR;
+    size(ring0, rr * 2, (48 + im.ringR) * 2, 999);
+    place(ring0, 960 - rr, 420 - 48 - im.ringR);
+    ring0.style.opacity = im.ringOpacity;
+
+    // results
+    for (var i = 0; i < 3; i++) {
+      var c = cardState(t, i);
+      cardEls[i].style.opacity = c.o * (i === 1 && t >= T.dive ? 0 : 1);
+      place(cardEls[i], CARDS[i].x, CARDS[i].y + c.y);
+    }
+    var sr = selRect(t);
+    sel.style.opacity = K.span(t, T.sel, T.sel + 0.12) * (t >= T.dive ? 0 : 1);
+    rectEl(sel, { x: sr.x - 6, y: sr.y - 6, w: sr.w + 12, h: sr.h + 12, r: 28 });
+
+    // hero: Tue card -> week grid -> logo dot
+    var h = heroRect(t);
+    if (!h) { hero.style.display = 'none'; }
+    else {
+      hero.style.display = 'block';
+      rectEl(hero, h);
+      var fold = h.fold || 0;
+      hero.style.background = fold > 0.6 ? 'var(--teal)' : 'var(--card)';
+      hero.style.boxShadow = fold > 0.6 ? 'none' : '';
+      var sc = h.w / 800;
+      herocard.style.opacity = 1 - K.span(h.k, 0.08, 0.35);
+      place(herocard, 0, (h.h - 110 * sc) / 2, sc);
+      var gs = h.w / GRID.w;
+      grid.style.opacity = K.span(h.k, 0.55, 0.95) * (1 - K.span(fold, 0, 0.35));
+      place(grid, 0, (h.h - GRID.h * gs) / 2, gs);
+      var gl = K.riseWord(t, 5.0, 0, { dist: 30, dur: 0.6 });
+      $('glabel').style.transform = 'translateY(' + gl.y.toFixed(2) + 'px)';
+      $('glabel').style.opacity = gl.opacity;
+    }
+    var qs = quietRects(t);
+    qs.forEach(function (q, i) {
+      var e = quietEls[i];
+      e.style.display = q.vis && t < T.seal + 0.02 ? 'block' : 'none';
+      if (e.style.display === 'block') { rectEl(e, { x: q.x, y: q.y, w: q.w, h: q.h, r: 12 * q.w / 238 + 2 }); e.style.opacity = q.o; }
+    });
+
+    // ring seal + impact on the logo
+    var rs = K.ringSeal(t, T.seal, 0.45, { r: 100, width: 8 });
+    seal.setAttribute('r', rs.r.toFixed(2));
+    seal.setAttribute('stroke-width', rs.width.toFixed(2));
+    var circ = 2 * Math.PI * rs.r;
+    seal.setAttribute('stroke-dasharray', (circ * rs.sweep).toFixed(2) + ' ' + circ.toFixed(2));
+    seal.style.opacity = t >= T.seal ? 1 : 0;
+    if (t >= T.seal) {
+      var hit = K.impact(t, T.seal, { amp: 0.1 });
+      var d = 112 * hit.sx;
+      rectEl(hero, { x: 960 - d / 2, y: 400 - 112 * hit.sy / 2, w: d, h: 112 * hit.sy, r: 56 });
+    }
+
+    // wordmark + tagline
+    var wordW = $('word').offsetWidth;
+    place($('word'), 960 - wordW / 2, 560);
+    for (var j = 0; j < letters.length; j++) {
+      var L = K.dropLetter(t, T.word, j, { stagger: 0.06, height: 120 });
+      letters[j].style.transform = 'translateY(' + L.y.toFixed(2) + 'px) scale(' + L.sx.toFixed(3) + ',' + L.sy.toFixed(3) + ')';
+      letters[j].style.opacity = L.opacity;
+    }
+    var tagW = $('tag').offsetWidth;
+    place($('tag'), 960 - tagW / 2, 760);
+    for (var m = 0; m < tagWords.length; m++) {
+      var w2 = K.riseWord(t, T.tag, m, { stagger: 0.08, dist: 24 });
+      tagWords[m].style.transform = 'translateY(' + w2.y.toFixed(2) + 'px)';
+      tagWords[m].style.opacity = w2.opacity;
+      tagWords[m].style.filter = w2.blur > 0.2 ? 'blur(' + w2.blur.toFixed(2) + 'px)' : 'none';
+    }
+  }
+
+  /* ---------------- boxes, cues ---------------- */
+  function boxes(t) {
+    var cam = camera(t), out = {};
+    if (t >= 0.6 && t < 4.4) out.search = K.camProject(cam, searchRect(t), VIEW);
+    if (t >= T.rise && t < T.dive) { var c = cardState(t, 1); out.card = K.camProject(cam, { x: CARDS[1].x, y: CARDS[1].y + c.y, w: 800, h: 110 }, VIEW); }
+    var h = heroRect(t);
+    if (h && t < T.seal) out.hero = { x: h.x, y: h.y, w: h.w, h: h.h };
+    if (t >= T.seal) out.logo = { x: 960 - 108, y: 400 - 108, w: 216, h: 216 };
+    if (t >= T.word) out.word = { x: 960 - 175, y: 560, w: 350, h: 160 };
+    quietRects(t).forEach(function (q, i) { if (q.vis && t < T.seal) out['q' + i] = q; });
+    return out;
+  }
+  function cues() {
+    var list = [{ t: 0.0, kind: 'swell', pan: 0, vel: 0.35 }];
+    var r = K.rng(21);
+    K.typewriterTimes(T.type, QUERY, { cps: CPS }).forEach(function (tt) {
+      list.push({ t: tt, kind: 'tick', pan: K.clamp((caretX(tt) - 960) / 960, -1, 1) * 0.5, vel: r.range(0.4, 0.62) });
+    });
+    list.push({ t: T.enter, kind: 'press', pan: 0, vel: 1 });
+    [0, 1, 2].forEach(function (i) { list.push({ t: T.rise + i * 0.1, kind: 'pop', pan: 0, vel: 0.4 - i * 0.05 }); });
+    list.push({ t: T.sel + 0.02, kind: 'tick', pan: 0, vel: 0.75 });
+    list.push({ t: T.dive, kind: 'swell', pan: 0, vel: 0.8 });
+    QUIET.forEach(function (q, i) {
+      var x = GRID.x + COL0 + q[0] * COLW + COLW / 2;
+      list.push({ t: T.quiet + i * 0.11, kind: 'pop', pan: (x - 960) / 960 * 0.6, vel: 0.55 + i * 0.05 });
+    });
+    list.push({ t: T.converge, kind: 'swell', pan: 0, vel: 0.55 });
+    list.push({ t: T.seal, kind: 'seal', pan: 0, vel: 1 });
+    for (var j = 0; j < 4; j++) list.push({ t: T.word + j * 0.06 + 0.32, kind: 'tick', pan: (j - 1.5) * 0.12, vel: 0.35 });
+    return list;
+  }
+
+  Kin.mount({
+    duration: DUR, fps: 30, width: W, height: H, draw: draw, boxes: boxes, cues: cues,
+    keep: [
+      { id: 'search', from: 0.7, to: 4.2 }, { id: 'card', from: 3.2, to: 4.15 },
+      { id: 'hero', from: 5.0, to: T.seal }, { id: 'logo', from: T.seal, to: DUR }, { id: 'word', from: 7.8, to: DUR },
+    ],
+    read: [
+      { id: 'qtext', from: 2.6, to: 4.1 }, { id: 'glabel', from: 5.3, to: 6.5 },
+      { id: 'word', from: 7.8, to: DUR }, { id: 'tag', from: 8.0, to: DUR },
+    ],
+  });
+})();
+</script>
+</body>
+</html>
