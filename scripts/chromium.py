@@ -89,3 +89,45 @@ def frame_times(meta, fps=None):
     fps = fps or meta["fps"]
     n = int(round(meta["duration"] * fps))
     return [i / float(fps) for i in range(n)]
+
+
+# ---------------- async variants (one browser, many pages: used by render.py) ----------------
+
+async def a_launch(pw):
+    headful = os.environ.get("SMOOTHIE_HEADFUL") == "1"
+    return await pw.chromium.launch(headless=not headful, args=launch_args())
+
+
+async def a_read_meta(browser, comp_path, query=None, timeout_ms=60000):
+    page = await browser.new_page(viewport={"width": 1920, "height": 1080})
+    try:
+        await page.goto(file_url(comp_path, query), wait_until="load", timeout=timeout_ms)
+        return await _a_wait_ready(page, timeout_ms)
+    finally:
+        await page.close()
+
+
+async def a_open_comp(browser, comp_path, meta, scale=1.0, query=None, timeout_ms=60000):
+    """Open a comp in its own context (own renderer process) at its size × scale. Returns (context, page)."""
+    w, h = int(meta["width"]), int(meta["height"])
+    ctx = await browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=scale)
+    page = await ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await page.goto(file_url(comp_path, query), wait_until="load", timeout=timeout_ms)
+    await _a_wait_ready(page, timeout_ms)
+    page.smoothie_errors = errors  # type: ignore[attr-defined]
+    return ctx, page
+
+
+async def _a_wait_ready(page, timeout_ms):
+    try:
+        await page.wait_for_function("() => window.smoothie && window.smoothie.ready", timeout=timeout_ms)
+    except Exception:
+        raise SystemExit("page never defined window.smoothie — is Kin.mount(...) called? (see references/contract.md)")
+    await page.evaluate("() => window.smoothie.ready.then(() => true)")
+    return await page.evaluate("() => window.smoothie.meta")
+
+
+async def a_seek(page, t):
+    await page.evaluate("t => window.smoothie.seek(t).then(() => 1)", float(t))

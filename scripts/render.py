@@ -9,12 +9,17 @@
 Frames go to a hidden folder next to the output (.<name>.frames/). Re-running with the
 same settings resumes: frames already on disk are kept. Use --fresh to start over.
 Writes <output>.render.json with timing and per-frame blur samples / on-screen travel.
+
+Resource use: one headless Chromium per render, with one page (own renderer process) per
+worker, all sharing one GPU process. The render runs at lowered CPU priority (--nice) and
+renders on the same machine queue behind each other (--no-lock to opt out).
 """
 import argparse
+import asyncio
 import io
 import json
 import math
-import multiprocessing as mp
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import subprocess
@@ -45,21 +50,31 @@ def linear_to_srgb(x):
     return np.clip(np.round(s * 255.0), 0, 255).astype(np.uint8)
 
 
-def worker(job):
-    """Render every frame index in job['frames'] that is not on disk yet."""
+def blend_and_save(pngs, target, lut):
+    """Average sub-frame screenshots in linear light and write the frame atomically (runs in a thread)."""
     import numpy as np
     from PIL import Image
-    from playwright.sync_api import sync_playwright
+    acc = arr = None
+    for png in pngs:
+        arr = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+        lin = lut[arr]
+        acc = lin if acc is None else acc + lin
+    img = Image.fromarray(linear_to_srgb(acc / len(pngs)) if len(pngs) > 1 else arr)
+    tmp = target.with_name(target.stem + ".tmp.png")
+    img.save(tmp, compress_level=1)
+    os.replace(tmp, target)
 
-    lut = srgb_to_linear_lut()
+
+async def worker(browser, job, meta, pool, lut):
+    """Render every frame index in job['frames'] that is not on disk yet, in its own page."""
+    loop = asyncio.get_running_loop()
     fdir = Path(job["dir"])
     log = open(fdir / ("samples-%d.jsonl" % job["wid"]), "a")
     fps, shutter = job["fps"], job["shutter"]
+    dur = float(meta["duration"])
     done = 0
-    with sync_playwright() as pw:
-        browser = chromium.launch(pw)
-        page, meta = chromium.open_comp(browser, job["comp"], scale=job["scale"])
-        dur = float(meta["duration"])
+    ctx, page = await chromium.a_open_comp(browser, job["comp"], meta, scale=job["scale"])
+    try:
         for i in job["frames"]:
             target = fdir / ("f%05d.png" % i)
             if target.exists():
@@ -69,33 +84,79 @@ def worker(job):
             travel = 0.0
             if job["smax"] > 1:
                 try:
-                    travel = float(page.evaluate("([a,b]) => window.smoothie.travel(a,b)", [max(0, t - half), min(dur, t + half)]))
+                    travel = float(await page.evaluate("([a,b]) => window.smoothie.travel(a,b)",
+                                                       [max(0, t - half), min(dur, t + half)]))
                 except Exception:
                     travel = 0.0
             travel_out = travel * job["scale"]
             n = int(min(job["smax"], max(job["smin"], math.ceil(travel_out / job["pps"]))))
-            acc = None
+            pngs = []
             for j in range(n):
                 st = t if n == 1 else t + ((j + 0.5) / n - 0.5) * shutter / fps
                 st = min(max(st, 0.0), dur - 1e-4)
-                chromium.seek(page, st)
-                png = page.screenshot(type="png")
-                arr = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
-                lin = lut[arr]
-                acc = lin if acc is None else acc + lin
-            img = Image.fromarray(linear_to_srgb(acc / n) if n > 1 else arr)
-            tmp = fdir / ("f%05d.tmp.png" % i)
-            img.save(tmp, compress_level=1)
-            os.replace(tmp, target)
+                await chromium.a_seek(page, st)
+                pngs.append(await page.screenshot(type="png"))
+            await loop.run_in_executor(pool, blend_and_save, pngs, target, lut)
             log.write(json.dumps({"f": i, "n": n, "travel": round(travel_out, 2)}) + "\n")
             log.flush()
             done += 1
             if done % 30 == 0:
                 print("  worker %d: %d frames" % (job["wid"], done), flush=True)
-        errs = list(page.smoothie_errors)
-        browser.close()
-    log.close()
-    return {"wid": job["wid"], "rendered": done, "errors": errs}
+        return {"wid": job["wid"], "rendered": done, "errors": list(page.smoothie_errors)}
+    finally:
+        log.close()
+        await ctx.close()
+
+
+async def render_frames(comp, jobs, meta_holder):
+    """One browser for the whole render; each job gets its own context/page."""
+    from playwright.async_api import async_playwright
+    lut = srgb_to_linear_lut()
+    async with async_playwright() as pw:
+        browser = await chromium.a_launch(pw)
+        try:
+            meta = meta_holder.get("meta") or await chromium.a_read_meta(browser, comp)
+            with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+                return await asyncio.gather(*(worker(browser, j, meta, pool, lut) for j in jobs))
+        finally:
+            await browser.close()
+
+
+async def read_meta(comp):
+    from playwright.async_api import async_playwright
+    async with async_playwright() as pw:
+        browser = await chromium.a_launch(pw)
+        try:
+            return await chromium.a_read_meta(browser, comp)
+        finally:
+            await browser.close()
+
+
+class MachineLock:
+    """One render at a time on this machine; others wait their turn."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled and sys.platform != "win32"
+        self.fh = None
+
+    def __enter__(self):
+        if not self.enabled:
+            return self
+        import fcntl
+        d = Path(os.environ.get("SMOOTHIE_LOCK_DIR", Path.home() / ".cache" / "smoothie"))
+        d.mkdir(parents=True, exist_ok=True)
+        self.fh = open(d / "render.lock", "a+")
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("another render is running on this machine; waiting for it to finish (--no-lock to skip)", flush=True)
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh:
+            self.fh.close()  # releases the lock
+        return False
 
 
 def run(cmd):
@@ -123,7 +184,10 @@ def main():
     ap.add_argument("--samples-max", type=int, help="1 = no motion blur")
     ap.add_argument("--px-per-sample", type=float, help="one extra sub-frame per this many px of travel")
     ap.add_argument("--shutter", type=float, default=0.5, help="fraction of a frame the shutter is open (0.5 = 180 deg)")
-    ap.add_argument("--workers", type=int, default=max(1, min(6, (os.cpu_count() or 2) // 2)))
+    ap.add_argument("--workers", type=int, default=max(1, min(4, (os.cpu_count() or 2) // 3)),
+                    help="pages rendering in parallel inside one browser (default: min(4, cores/3))")
+    ap.add_argument("--nice", type=int, default=10, help="lower CPU priority of the render and its browser (0 = off)")
+    ap.add_argument("--no-lock", action="store_true", help="do not wait for other renders on this machine")
     ap.add_argument("--audio", help="WAV/AAC to mux")
     ap.add_argument("--remux-audio", metavar="AUDIO", help="only replace the audio of an existing --out video")
     ap.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "LAST"), help="render only this frame range (testing)")
@@ -145,11 +209,9 @@ def main():
             p[k] = v
     p["smin"] = max(1, min(p["smin"], p["smax"]))
 
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as pw:
-        b = chromium.launch(pw)
-        page, meta = chromium.open_comp(b, a.comp)
-        b.close()
+    if a.nice > 0 and hasattr(os, "nice"):
+        os.nice(a.nice)  # inherited by the playwright driver and Chromium
+    meta = asyncio.run(read_meta(a.comp))
     fps = float(p["fps"])
     scale = p["height"] / float(meta["height"])
     out_w = int(round(meta["width"] * scale)) // 2 * 2
@@ -177,9 +239,9 @@ def main():
     nw = max(1, min(a.workers, len(frames)))
     jobs = [dict(wid=k, frames=frames[k::nw], dir=str(fdir), comp=str(Path(a.comp).resolve()), scale=scale, fps=fps,
                  shutter=a.shutter, smin=p["smin"], smax=p["smax"], pps=p["px_per_sample"]) for k in range(nw)]
-    ctx = mp.get_context("spawn")
-    with ctx.Pool(nw) as pool:
-        results = pool.map(worker, jobs)
+    with MachineLock(not a.no_lock):
+        t0 = time.time()
+        results = asyncio.run(render_frames(a.comp, jobs, {"meta": meta}))
     t_frames = time.time() - t0
     errors = sorted(set(e for r in results for e in r["errors"]))
     for e in errors:
